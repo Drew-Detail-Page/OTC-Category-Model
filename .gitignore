@@ -1,0 +1,11 @@
+.venv/
+out/
+web/node_modules/
+web/uploads/
+Quest_Overrides_Laxatives.xlsm
+Inputs/
+web/.next/
+**/__pycache__/
+*.pyc
+.env
+.env.local
