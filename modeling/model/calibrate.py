@@ -28,11 +28,16 @@ def _fit_log_linear(x: np.ndarray, y: np.ndarray) -> tuple[float, float]:
 def calibrate_month(
     df: pd.DataFrame, traffic_floor: float, min_rows: int
 ) -> CalibrationResult | None:
+    df = df.copy()
+    df["sales_revenue"] = pd.to_numeric(df["sales_revenue"], errors="coerce")
+    df["traffic"] = pd.to_numeric(df["traffic"], errors="coerce")
     df = df[(df["sales_revenue"] > 0) & (df["traffic"] >= 0)].copy()
     if df.shape[0] < min_rows:
         return None
-    x = np.log(df["traffic"].fillna(0) + traffic_floor).values
-    y = np.log(df["sales_revenue"].values)
+    x = np.log(
+        df["traffic"].fillna(0).to_numpy(dtype="float64") + traffic_floor
+    )
+    y = np.log(df["sales_revenue"].to_numpy(dtype="float64"))
     alpha, beta = _fit_log_linear(x, y)
     # Guard: enforce positive slope
     if beta <= 0:

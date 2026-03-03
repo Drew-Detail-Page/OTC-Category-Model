@@ -13,6 +13,7 @@ type UploadCardProps = {
   label: string;
   slot: "mss" | "sov" | "vc";
   description: string;
+  onUploadSuccess?: () => void;
 };
 
 export default function HomePage() {
@@ -30,6 +31,9 @@ export default function HomePage() {
   const [monthlyFiles, setMonthlyFiles] = useState<string[]>([]);
   const [clientName, setClientName] = useState<string>("Quest Override");
   const [summaryStatus, setSummaryStatus] = useState<UploadStatus>("idle");
+  const [vcBrand, setVcBrand] = useState<string>("");
+  const [vcBrandStatus, setVcBrandStatus] = useState<UploadStatus>("idle");
+  const [vcBrandMessage, setVcBrandMessage] = useState<string>("");
 
   async function handleRun() {
     setRunStatus("uploading");
@@ -130,6 +134,50 @@ export default function HomePage() {
     }
   }
 
+  async function loadVcBrandMap() {
+    setVcBrandStatus("uploading");
+    setVcBrandMessage("");
+    try {
+      const response = await fetch("/api/vc-brand-map");
+      const text = await response.text();
+      if (!response.ok) {
+        setVcBrand("");
+        setVcBrandStatus("error");
+        setVcBrandMessage(text || "Upload a VC file first.");
+        return;
+      }
+      const payload = JSON.parse(text) as { defaultBrand?: string };
+      setVcBrand(payload.defaultBrand ?? "");
+      setVcBrandStatus("success");
+    } catch (error) {
+      setVcBrand("");
+      setVcBrandStatus("error");
+      setVcBrandMessage(error instanceof Error ? error.message : "Load failed.");
+    }
+  }
+
+  async function saveVcBrandMap() {
+    setVcBrandStatus("uploading");
+    setVcBrandMessage("");
+    const defaultBrand = vcBrand.trim();
+    try {
+      const response = await fetch("/api/vc-brand-map", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ defaultBrand })
+      });
+      const text = await response.text();
+      if (!response.ok) {
+        throw new Error(text || "Save failed.");
+      }
+      setVcBrandStatus("success");
+      setVcBrandMessage("VC brand overrides saved.");
+    } catch (error) {
+      setVcBrandStatus("error");
+      setVcBrandMessage(error instanceof Error ? error.message : "Save failed.");
+    }
+  }
+
   return (
     <main className="container">
       <header className="page-header">
@@ -154,7 +202,60 @@ export default function HomePage() {
           label="VC Data"
           slot="vc"
           description="Vendor Central overrides (Date, ASIN, Revenue, Units)."
+          onUploadSuccess={loadVcBrandMap}
         />
+      </section>
+
+      <section className="section-card">
+        <div className="card">
+          <div className="card-header">
+            <div>
+              <h2>VC Brand Overrides</h2>
+              <p className="muted">
+                Add brands for VC ASINs that are missing from MSS/SOV. These will
+                be applied only when brand is unknown.
+              </p>
+            </div>
+            <span className={`badge ${getStatusClass(vcBrandStatus)}`}>
+              {vcBrandStatus}
+            </span>
+          </div>
+
+          <div className="run-actions">
+            <div>
+              <button
+                type="button"
+                className="btn btn-secondary"
+                onClick={loadVcBrandMap}
+                disabled={vcBrandStatus === "uploading"}
+              >
+                {vcBrandStatus === "uploading" ? "Loading..." : "Load VC ASINs"}
+              </button>
+              <button
+                type="button"
+                className="btn btn-primary"
+                onClick={saveVcBrandMap}
+                disabled={vcBrandStatus === "uploading"}
+                style={{ marginLeft: "0.5rem" }}
+              >
+                Save Overrides
+              </button>
+            </div>
+            {vcBrandMessage && (
+              <span className={`message ${vcBrandStatus}`}>{vcBrandMessage}</span>
+            )}
+          </div>
+
+          <label className="form-field">
+            <span className="muted">Brand for all VC ASINs</span>
+            <input
+              type="text"
+              value={vcBrand}
+              onChange={(event) => setVcBrand(event.target.value)}
+              placeholder="e.g., Brand Name"
+            />
+          </label>
+        </div>
       </section>
 
       <section className="section-card">
@@ -303,7 +404,7 @@ export default function HomePage() {
   );
 }
 
-function UploadCard({ label, slot, description }: UploadCardProps) {
+function UploadCard({ label, slot, description, onUploadSuccess }: UploadCardProps) {
   const [status, setStatus] = useState<UploadStatus>("idle");
   const [filename, setFilename] = useState<string>("");
   const [message, setMessage] = useState<string>("");
@@ -337,6 +438,7 @@ function UploadCard({ label, slot, description }: UploadCardProps) {
       const result = (await response.json()) as { storedAs: string };
       setStatus("success");
       setMessage(`Stored as ${result.storedAs}`);
+      onUploadSuccess?.();
     } catch (error) {
       setStatus("error");
       setMessage(error instanceof Error ? error.message : "Upload failed.");
@@ -421,16 +523,16 @@ function formatMillions(value: number) {
 }
 
 function formatMonth(dateString: string) {
-  const date = new Date(dateString);
-  if (Number.isNaN(date.getTime())) return dateString;
-  return date.toLocaleString("en-US", { month: "short" });
+  const date = parseDateOnly(dateString);
+  if (!date) return dateString;
+  return date.toLocaleString("en-US", { month: "short", timeZone: "UTC" });
 }
 
 function buildYearGroups(rows: SummaryRow[]) {
   const groups: { year: string; count: number }[] = [];
   for (const row of rows) {
-    const date = new Date(row.date);
-    const year = Number.isNaN(date.getTime()) ? "Unknown" : String(date.getFullYear());
+    const date = parseDateOnly(row.date);
+    const year = date ? String(date.getUTCFullYear()) : "Unknown";
     const last = groups[groups.length - 1];
     if (!last || last.year !== year) {
       groups.push({ year, count: 1 });
@@ -439,6 +541,16 @@ function buildYearGroups(rows: SummaryRow[]) {
     }
   }
   return groups;
+}
+
+function parseDateOnly(value: string): Date | null {
+  const match = /^(\d{4})-(\d{2})-(\d{2})/.exec(value);
+  if (!match) return null;
+  const year = Number.parseInt(match[1], 10);
+  const month = Number.parseInt(match[2], 10) - 1;
+  const day = Number.parseInt(match[3], 10);
+  const date = new Date(Date.UTC(year, month, day));
+  return Number.isNaN(date.getTime()) ? null : date;
 }
 
 function totalForRow(row: SummaryRow) {

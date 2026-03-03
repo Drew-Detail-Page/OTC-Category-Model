@@ -49,7 +49,7 @@ export async function POST(request: Request) {
     });
   }
 
-  const byMonth = new Map<string, PredictionRow[]>();
+  const byMonth = new Map<string, Map<string, PredictionRow>>();
   for (const row of rows.slice(1)) {
     const dateRaw = row[dateIdx];
     if (!dateRaw) continue;
@@ -62,16 +62,20 @@ export async function POST(request: Request) {
       brand: row[brandIdx] ?? "",
       pred_units: row[unitsIdx] ?? ""
     };
-    const list = byMonth.get(monthKey) ?? [];
-    list.push(entry);
-    byMonth.set(monthKey, list);
+    const map = byMonth.get(monthKey) ?? new Map<string, PredictionRow>();
+    const asinKey = entry.asin.trim();
+    if (!map.has(asinKey)) {
+      map.set(asinKey, entry);
+    }
+    byMonth.set(monthKey, map);
   }
 
   await mkdir(monthlyDir, { recursive: true });
   const files: string[] = [];
   const clientSlug = sanitizeFilePart(clientName);
 
-  for (const [monthKey, entries] of byMonth.entries()) {
+  for (const [monthKey, entryMap] of byMonth.entries()) {
+    const entries = Array.from(entryMap.values());
     const [year, month] = monthKey.split("-");
     const monthIndex = Number.parseInt(month, 10) - 1;
     const start = new Date(Number(year), monthIndex, 1);
@@ -122,9 +126,9 @@ export async function POST(request: Request) {
       );
     }
 
-    const fileName = clientSlug
-      ? `monthly_override_${clientSlug}_${monthKey}.csv`
-      : `monthly_override_${monthKey}.csv`;
+    const fileName = `Sales_ASIN_Manufacturing_Retail_UnitedStates_Monthly_${formatDateForFile(
+      start
+    )}_${formatDateForFile(end)}.csv`;
     const filePath = path.join(monthlyDir, fileName);
     await writeFile(filePath, lines.join("\n"), "utf-8");
     files.push(fileName);
@@ -198,6 +202,13 @@ function formatDate(date: Date, format: "short" | "long", padDay: boolean) {
     return `${month}/${day}/${yearShort}`;
   }
   return `${month}/${String(date.getDate()).padStart(2, "0")}/${yearFull}`;
+}
+
+function formatDateForFile(date: Date) {
+  const month = date.getMonth() + 1;
+  const day = date.getDate();
+  const year = date.getFullYear();
+  return `${month}-${day}-${year}`;
 }
 
 function serializeCsvRow(values: string[]) {
