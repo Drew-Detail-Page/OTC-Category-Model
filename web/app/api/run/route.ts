@@ -1,4 +1,4 @@
-import { readFile } from "node:fs/promises";
+import { access, readFile } from "node:fs/promises";
 import path from "node:path";
 import { spawn } from "node:child_process";
 
@@ -29,6 +29,7 @@ type RunResult = {
 
 const uploadsDir = path.join(process.cwd(), "uploads");
 const manifestPath = path.join(uploadsDir, "manifest.json");
+const vcBrandMapPath = path.join(uploadsDir, "vc_brand_map.json");
 const projectRoot = path.resolve(process.cwd(), "..");
 const outDir = path.join(projectRoot, "out");
 
@@ -62,6 +63,12 @@ export async function POST() {
 
   if (vcPath) {
     args.push("--vc", vcPath);
+    try {
+      await access(vcBrandMapPath);
+      args.push("--vc-brand-map", vcBrandMapPath);
+    } catch (_error) {
+      // No brand map saved yet.
+    }
   }
 
   const result = await runPython(args, projectRoot);

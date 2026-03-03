@@ -20,6 +20,7 @@ def run_pipeline_from_inputs(
     mss_path: str,
     sov_path: str,
     vc_path: str | None,
+    vc_brand_map_path: str | None,
     out_dir: str,
     start_date: str | None,
     end_date: str | None,
@@ -49,7 +50,71 @@ def run_pipeline_from_inputs(
 
     vc = read_vc_overrides(vc_path)
     if vc is not None:
+        # Backfill any VC ASIN-months missing from SOV/MSS so they appear in outputs.
+        vc_keys = vc[["asin", "date"]].drop_duplicates()
+        df_keys = df[["asin", "date"]].drop_duplicates()
+        missing = vc_keys.merge(df_keys, on=["asin", "date"], how="left", indicator=True)
+        missing = missing[missing["_merge"] == "left_only"][["asin", "date"]]
+        if not missing.empty:
+            missing_rows = missing.copy()
+            if "brand" in df.columns:
+                missing_rows["brand"] = "unknown"
+            if "traffic" in df.columns:
+                missing_rows["traffic"] = 0
+            for col in df.columns:
+                if col not in missing_rows.columns:
+                    missing_rows[col] = pd.NA
+            df = pd.concat([df, missing_rows[df.columns]], ignore_index=True)
+
         df = df.merge(vc, on=["asin", "date"], how="left")
+        default_brand = ""
+        if vc_brand_map_path:
+            try:
+                with open(vc_brand_map_path, "r", encoding="utf-8") as f:
+                    data = json.load(f)
+            except (OSError, json.JSONDecodeError):
+                data = {}
+
+            brand_map = {}
+            if isinstance(data, dict) and "map" in data:
+                brand_map = data.get("map") or {}
+            elif isinstance(data, dict):
+                brand_map = data
+
+            brand_map = {
+                str(k).strip(): str(v).strip()
+                for k, v in (brand_map or {}).items()
+                if str(k).strip() and str(v).strip()
+            }
+            if isinstance(data, dict):
+                default_brand = str(
+                    data.get("defaultBrand") or data.get("default_brand") or ""
+                ).strip()
+
+            brand_series = df["brand"].astype("string")
+            unknown_mask = (
+                brand_series.isna()
+                | (brand_series.str.strip() == "")
+                | (brand_series.str.lower() == "unknown")
+            )
+
+            if brand_map:
+                mapped = df["asin"].map(brand_map)
+                df.loc[unknown_mask & mapped.notna(), "brand"] = mapped
+
+            if default_brand:
+                df.loc[unknown_mask, "brand"] = default_brand
+
+        if default_brand:
+            vc_asins = set(vc["asin"].dropna().astype(str).str.strip())
+            df = df[
+                ~(
+                    df["brand"].astype("string").str.strip().str.lower()
+                    == default_brand.lower()
+                )
+                | df["asin"].astype("string").str.strip().isin(vc_asins)
+            ].copy()
+
         override_mask = df["vc_revenue"].notna()
         if "source_type" not in df.columns:
             df["source_type"] = "unknown"
@@ -104,6 +169,7 @@ def main():
     parser.add_argument("--mss", required=True)
     parser.add_argument("--sov", required=True)
     parser.add_argument("--vc", default=None)
+    parser.add_argument("--vc-brand-map", default=None)
     parser.add_argument("--out-dir", required=True)
     parser.add_argument("--start-date", default=None)
     parser.add_argument("--end-date", default=None)
@@ -114,6 +180,7 @@ def main():
         args.mss,
         args.sov,
         args.vc,
+        args.vc_brand_map,
         args.out_dir,
         args.start_date,
         args.end_date,
