@@ -53,7 +53,18 @@ def calibrate_all_months(
     pooled_min_rows: int,
     source_type_filter: str | None = "vc",
 ) -> dict:
-    results = {}
+    def _calibrate(data: pd.DataFrame) -> tuple[dict, CalibrationResult | None]:
+        monthly_results: dict = {}
+        for date, g in data.groupby("date"):
+            g = g.dropna(subset=["sales_revenue", "traffic"])
+            res = calibrate_month(g, traffic_floor, min_rows)
+            if res:
+                monthly_results[pd.Timestamp(date)] = res
+        pooled = data.dropna(subset=["sales_revenue", "traffic"])
+        pooled_res = None
+        if pooled.shape[0] >= pooled_min_rows:
+            pooled_res = calibrate_month(pooled, traffic_floor, min_rows)
+        return monthly_results, pooled_res
 
     # Optional: prefer VC rows for calibration
     if source_type_filter and "source_type" in df.columns:
@@ -63,17 +74,10 @@ def calibrate_all_months(
     else:
         df_cal = df.copy()
 
-    # Per-month calibration
-    for date, g in df_cal.groupby("date"):
-        g = g.dropna(subset=["sales_revenue", "traffic"])
-        res = calibrate_month(g, traffic_floor, min_rows)
-        if res:
-            results[pd.Timestamp(date)] = res
+    results, pooled_res = _calibrate(df_cal)
 
-    # Pooled fallback
-    pooled = df_cal.dropna(subset=["sales_revenue", "traffic"])
-    pooled_res = None
-    if pooled.shape[0] >= pooled_min_rows:
-        pooled_res = calibrate_month(pooled, traffic_floor, min_rows)
+    # If VC-only calibration is too sparse, fall back to all rows.
+    if pooled_res is None and not results and df_cal is not df:
+        results, pooled_res = _calibrate(df)
 
     return {"monthly": results, "pooled": pooled_res}

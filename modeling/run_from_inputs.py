@@ -67,6 +67,8 @@ def run_pipeline_from_inputs(
             df = pd.concat([df, missing_rows[df.columns]], ignore_index=True)
 
         df = df.merge(vc, on=["asin", "date"], how="left")
+        df["vc_units"] = pd.to_numeric(df["vc_units"], errors="coerce")
+        df["vc_revenue"] = pd.to_numeric(df["vc_revenue"], errors="coerce")
         default_brand = ""
         if vc_brand_map_path:
             try:
@@ -105,16 +107,6 @@ def run_pipeline_from_inputs(
             if default_brand:
                 df.loc[unknown_mask, "brand"] = default_brand
 
-        if default_brand:
-            vc_asins = set(vc["asin"].dropna().astype(str).str.strip())
-            df = df[
-                ~(
-                    df["brand"].astype("string").str.strip().str.lower()
-                    == default_brand.lower()
-                )
-                | df["asin"].astype("string").str.strip().isin(vc_asins)
-            ].copy()
-
         override_mask = df["vc_revenue"].notna()
         if "source_type" not in df.columns:
             df["source_type"] = "unknown"
@@ -125,10 +117,22 @@ def run_pipeline_from_inputs(
         df.loc[valid_units, "asp"] = (
             df.loc[valid_units, "vc_revenue"] / df.loc[valid_units, "vc_units"]
         )
+        # Drop any rows labeled as VC if the ASIN is not present in the VC file.
+        vc_asins = set(vc["asin"].dropna().astype(str).str.strip())
+        vc_flag = df["source_type"].astype("string").str.lower() == "vc"
+        df = df[~vc_flag | df["asin"].astype("string").str.strip().isin(vc_asins)].copy()
     else:
         df["source_type"] = "unknown"
 
     df = apply_asp_fallback(df)
+
+    # Predict only for the latest month across SOV/MSS; use actuals for history.
+    latest_month = max(sov["date"].max(), mss["date"].max())
+    history_mask = df["date"] < latest_month
+    df["sales_revenue"] = pd.to_numeric(df["sales_revenue"], errors="coerce")
+    df["sales_units"] = pd.to_numeric(df["sales_units"], errors="coerce")
+    df.loc[history_mask, "pred_revenue"] = df.loc[history_mask, "sales_revenue"]
+    df.loc[history_mask, "pred_units"] = df.loc[history_mask, "sales_units"]
 
     cal = calibrate_all_months(
         df,
@@ -146,6 +150,10 @@ def run_pipeline_from_inputs(
         df.loc[override_mask, "pred_revenue"] = df.loc[override_mask, "vc_revenue"]
         if "vc_units" in df.columns:
             df.loc[override_mask, "pred_units"] = df.loc[override_mask, "vc_units"]
+
+    # Re-apply actuals for historical months after prediction step.
+    df.loc[history_mask, "pred_revenue"] = df.loc[history_mask, "sales_revenue"]
+    df.loc[history_mask, "pred_units"] = df.loc[history_mask, "sales_units"]
 
     # Metrics
     rank = ranking_metrics(df)
